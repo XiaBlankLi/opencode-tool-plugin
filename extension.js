@@ -793,7 +793,17 @@ body.ncmMode #ncmWrap { display: flex; }
 }
 .aghead:hover { background: #2a3b47; }
 .aghead .agt { flex: 1 1 auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: bold; }
-.aghead .agc { flex: 0 0 auto; font-size: 10px; color: #7fb3a0; }
+.aghead .agc { flex: 0 0 auto; font-size: 10px; color: #7fb3a0; white-space: nowrap; }
+.agbtns { flex: 0 0 auto; display: flex; gap: 4px; align-items: center; }
+.agbtn {
+  background: #3a3d41; color: #cfcfd6; border: 1px solid #45494e; border-radius: 4px;
+  padding: 1px 6px; font-size: 10px; cursor: pointer; line-height: 15px; white-space: nowrap;
+}
+.agbtn:hover { background: #50535a; }
+.agbtn:disabled { opacity: .5; cursor: default; }
+.agbtn.agopen { background: #2f6b46; border-color: #3f8f5f; color: #fff; }
+.agbtn.agopen:hover { background: #3f8f5f; }
+.agbody[hidden] { display: none; }
 .aitem {
   display: flex; align-items: center; gap: 6px; position: relative;
   padding: 5px 4px 5px 16px; border-bottom: 1px solid #2b2b30; box-sizing: border-box;
@@ -814,6 +824,7 @@ body.ncmMode #ncmWrap { display: flex; }
 }
 .agtag.mgr { background: #2d3a4a; color: #7fb3ff; border-color: #2f4f7a; }
 .agtag.sub { background: #2b2b30; color: #9a9aa4; border-color: #34343a; }
+.agtag.biz { background: #3a2f4a; color: #d3a6ff; border-color: #5a3f7a; }
 .ieditwrap { display: flex; flex-direction: column; gap: 6px; padding: 10px 4px; align-items: flex-start; }
 .ieditwrap .ilab { font-size: 12px; color: #69c68a; }
 .ieditwrap .irow { display: flex; gap: 6px; align-items: center; width: 100%; }
@@ -961,6 +972,7 @@ let notesSeq = 0
 let agentSeq = 0
 let agentLoaded = false
 let agentList = []
+const agentCollapsed = new Map()
 const tracks = ${trackJson}
 let i = 0
 let timer = null
@@ -1879,12 +1891,31 @@ function subTitle(t) {
   return v || "(无标题)"
 }
 
+const BIZ_LINES = [
+  "咆哮虎", "盾菇", "鳍鳍", "老喷", "恶熊", "老大", "克雷", "火钢", "图图", "梦幻",
+  "赛富豪", "重暴", "洗衣机", "卡比", "耿鬼", "路卡", "沙奈", "地龙", "巨金", "班基",
+  "大纲蛇", "洛托姆", "独角犀牛", "大岩蛇", "沼王"
+]
+
+function bizLine(title) {
+  const t = String(title || "")
+  for (const b of BIZ_LINES) if (t.indexOf(b) >= 0) return b
+  return ""
+}
+
 function agentTag(name, kind) {
   const s = document.createElement("span")
-  s.className = "agtag " + (kind === "mgr" ? "mgr" : "sub")
+  const k = kind === "mgr" ? "mgr" : kind === "biz" ? "biz" : "sub"
+  s.className = "agtag " + k
   s.textContent = "@" + (name || "subagent")
-  s.title = (kind === "mgr" ? "管理 Agent：" : "Subagent：") + (name || "subagent")
+  s.title = k === "mgr" ? ("管理 Agent：" + (name || "build")) : k === "biz" ? ("业务线：" + name) : ("子代理：" + (name || "subagent"))
   return s
+}
+
+function agentTagFor(it) {
+  const biz = bizLine(it.title)
+  if (biz) return agentTag(biz, "biz")
+  return agentTag(it.agent || "subagent", "sub")
 }
 
 function renderAgent(list) {
@@ -1915,21 +1946,66 @@ function renderAgent(list) {
     const wrap = document.createElement("div")
     wrap.className = "agroup"
 
-    const head = document.createElement("button")
+    let nb = 0
+    let ns = 0
+    for (const it of g.items) {
+      if (bizLine(it.title)) nb++
+      else ns++
+    }
+    const parts = []
+    if (nb) parts.push(nb + " 业务线")
+    if (ns) parts.push(ns + " 子代理")
+
+    const head = document.createElement("div")
     head.className = "aghead"
     const ht = document.createElement("span")
     ht.className = "agt"
     ht.textContent = g.title
+    ht.title = g.key ? ("管理会话 · " + g.key) : "管理会话未知"
     const hc = document.createElement("span")
     hc.className = "agc"
-    hc.textContent = g.items.length + " 个 Subagent"
+    hc.textContent = parts.join(" · ")
     head.appendChild(ht)
     head.appendChild(hc)
     if (g.agent) head.appendChild(agentTag(g.agent, "mgr"))
-    head.title = g.key ? ("管理会话 · " + g.key) : "管理会话未知"
+
+    const btns = document.createElement("span")
+    btns.className = "agbtns"
+
+    const open = document.createElement("button")
+    open.className = "agbtn agopen"
+    open.textContent = "打开"
+    open.title = g.key ? ("打开管理会话 · " + g.key) : "管理会话未知"
     if (g.key) {
-      head.onclick = () => vscode.postMessage({ type: "resume", sessionId: g.key, directory: g.dir })
+      open.onclick = (e) => {
+        if (e && e.stopPropagation) e.stopPropagation()
+        vscode.postMessage({ type: "resume", sessionId: g.key, directory: g.dir })
+      }
+    } else {
+      open.disabled = true
     }
+    btns.appendChild(open)
+
+    const body = document.createElement("div")
+    body.className = "agbody"
+    const ck = g.key || "(未知管理会话)"
+    const collapsed = agentCollapsed.has(ck) ? agentCollapsed.get(ck) : g.items.length > 5
+    body.hidden = collapsed
+
+    const fold = document.createElement("button")
+    fold.className = "agbtn agfold"
+    fold.textContent = collapsed ? "展开" : "折叠"
+    fold.title = collapsed ? "展开该组成员" : "折叠该组成员"
+    fold.onclick = (e) => {
+      if (e && e.stopPropagation) e.stopPropagation()
+      const next = !body.hidden
+      body.hidden = next
+      agentCollapsed.set(ck, next)
+      fold.textContent = next ? "展开" : "折叠"
+      fold.title = next ? "展开该组成员" : "折叠该组成员"
+    }
+    btns.appendChild(fold)
+    head.appendChild(btns)
     wrap.appendChild(head)
 
     g.items.forEach((it) => {
@@ -1948,9 +2024,10 @@ function renderAgent(list) {
       main.title = (it.dir || "") + " · " + it.id
       main.onclick = () => vscode.postMessage({ type: "resume", sessionId: it.id, directory: it.dir })
       row.appendChild(main)
-      row.appendChild(agentTag(it.agent || "subagent", "sub"))
-      wrap.appendChild(row)
+      row.appendChild(agentTagFor(it))
+      body.appendChild(row)
     })
+    wrap.appendChild(body)
 
     sess.appendChild(wrap)
   })
