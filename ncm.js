@@ -117,11 +117,22 @@ async function playlistTracks(playlistId) {
 }
 
 async function songUrl(trackId) {
-  const r = await api.song_url_v1({ id: trackId, level: "standard", cookie: readCookie() })
-  const list = r.body && r.body.data
-  if (!Array.isArray(list) || !list.length) return null
-  const d = list[0]
-  return d && d.url ? d.url : null
+  const cookie = readCookie()
+  for (const br of [320000, 128000]) {
+    try {
+      const r = await api.song_url({ id: trackId, br, cookie })
+      const d = r.body && r.body.data && r.body.data[0]
+      if (d && d.url) return d.url
+    } catch {}
+  }
+  try {
+    const r = await api.song_url_v1({ id: trackId, level: "standard", cookie })
+    const list = r.body && r.body.data
+    const d = Array.isArray(list) && list.length ? list[0] : null
+    return d && d.url ? d.url : null
+  } catch {
+    return null
+  }
 }
 
 module.exports = {

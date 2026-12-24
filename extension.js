@@ -991,6 +991,7 @@ let ncmQrKey = null
 let ncmQrTimer = null
 let ncmUser = null
 let ncmReqSeq = 0
+let ncmFailStreak = 0
 const pic = document.getElementById("pic")
 const meta = document.getElementById("meta")
 const sess = document.getElementById("sess")
@@ -1293,6 +1294,7 @@ function startLocalList(armOnly) {
 function startNcmList(list) {
   audio.pause()
   mode = "ncm"
+  ncmFailStreak = 0
   currentList = list || []
   ti = 0
   if (!currentList.length) {
@@ -1340,8 +1342,11 @@ function playNcmUrl(idx, url, notFound, seq) {
   const L = currentList
   if (!L || !L.length) { audio.pause(); return }
   if (notFound || !url) {
-    if (L.length > 1) { nextTrack(); return }
-    showTrackErr("无法获取播放地址（可能需要 VIP 或无版权）")
+    ncmFailStreak++
+    if (L.length > 1 && ncmFailStreak < L.length) { nextTrack(); return }
+    ncmFailStreak = 0
+    if (L.length > 1) showTrackErr("歌单全部无法获取播放地址（可能需要 VIP 或无版权）")
+    else showTrackErr("无法获取播放地址（可能需要 VIP 或无版权）")
     return
   }
   ti = idx
@@ -1350,11 +1355,15 @@ function playNcmUrl(idx, url, notFound, seq) {
   trackNameEl.textContent = "➭ " + itemLabel(L[idx])
   showNcmCover(L[idx])
   const p = audio.play()
-  if (p && p.then) p.then(() => { playPauseBtn.textContent = "⏸ 暂停" }).catch(() => {
+  if (p && p.then) p.then(() => { playPauseBtn.textContent = "⏸ 暂停"; ncmFailStreak = 0 }).catch(() => {
     audio.addEventListener("error", function stuck() {
       audio.removeEventListener("error", stuck)
-      if (L.length > 1) nextTrack()
-      else showTrackErr("无法播放（可能需要 VIP）")
+      ncmFailStreak++
+      if (L.length > 1 && ncmFailStreak < L.length) nextTrack()
+      else {
+        ncmFailStreak = 0
+        showTrackErr(L.length > 1 ? "歌单全部无法播放（可能需要 VIP）" : "无法播放（可能需要 VIP）")
+      }
     })
     audio.load()
   })
