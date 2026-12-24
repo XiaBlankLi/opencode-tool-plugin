@@ -1710,7 +1710,7 @@ document.getElementById("reload").onclick = () => vscode.postMessage({ type: "re
     let v = 0
     try { v = parseInt(localStorage.getItem(area.id + ":h") || "0", 10) } catch {}
     if (!(v > 0)) return
-    const max = Math.max(MIN, Math.min(maxH(other), naturalHeight(area)))
+    const max = Math.max(MIN, maxH(other))
     if (v > max) setH(area, Math.round(max))
   }
   clampStored(mediaArea, [statusArea, modelArea])
