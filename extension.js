@@ -1409,6 +1409,7 @@ const ncmQrImg = document.getElementById("ncmQrImg")
 const ncmQrHint = document.getElementById("ncmQrHint")
 const ncmPlaylistSel = document.getElementById("ncmPlaylistSel")
 const ncmUserName = document.getElementById("ncmUserName")
+const ncmModeTabsEl = document.getElementById("ncmModeTabs")
 
 function ncmSetMsg(t, isErr) {
   ncmMsg.textContent = t || ""
@@ -1474,12 +1475,14 @@ function renderNcmUser(u) {
   if (u) {
     ncmUserName.textContent = u.nickname || u.userId || ""
     ncmUserEl.style.display = "flex"
+    ncmModeTabsEl.classList.add("hidden")
     ncmQrBox.classList.add("hidden")
     ncmPwdBox.classList.add("hidden")
     ncmSetMsg("已登录：欢迎，" + (u.nickname || ""))
   } else {
     ncmUserName.textContent = ""
     ncmUserEl.style.display = "none"
+    ncmModeTabsEl.classList.remove("hidden")
     ncmQrBox.classList.remove("hidden")
     ncmPwdBox.classList.remove("hidden")
     ncmSetMsg("")
