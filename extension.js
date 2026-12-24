@@ -1644,6 +1644,16 @@ document.getElementById("reload").onclick = () => vscode.postMessage({ type: "re
     if (head) head.addEventListener("click", () => apply(!collapsed))
     apply(collapsed)
   }
+  const tabMinH = () => {
+    if (tabArea.classList.contains("collapsed")) return tabArea.getBoundingClientRect().height
+    return Math.max(parseFloat(getComputedStyle(tabArea).minHeight) || 120, 120)
+  }
+  const guttersTotalH = () => Array.from(document.querySelectorAll(".gutter")).reduce((s, g) => s + (g.offsetParent !== null ? g.getBoundingClientRect().height : 0), 0)
+  const maxH = (other) => {
+    const others = [].concat(other).reduce((s, o) => s + (o ? o.getBoundingClientRect().height : 0), 0)
+    const viewport = document.documentElement.clientHeight || window.innerHeight
+    return Math.max(MIN, viewport - others - guttersTotalH() - tabMinH())
+  }
   const setupResize = (area, gutter, other) => {
     let startY = 0, startH = 0, dragging = false
     gutter.addEventListener("pointerdown", (e) => {
@@ -1658,8 +1668,7 @@ document.getElementById("reload").onclick = () => vscode.postMessage({ type: "re
     })
     gutter.addEventListener("pointermove", (e) => {
       if (!dragging) return
-      const others = [].concat(other).reduce((s, o) => s + (o ? o.getBoundingClientRect().height : 0), 0)
-      const max = Math.max(MIN + 10, window.innerHeight - others - 150)
+      const max = maxH(other)
       let h = startH + (e.clientY - startY)
       h = Math.max(MIN, Math.min(max, h))
       setH(area, Math.round(h))
