@@ -2,6 +2,7 @@ const vscode = require("vscode")
 const path = require("path")
 const fs = require("fs")
 const http = require("http")
+const net = require("net")
 const util = require("util")
 const { execFile } = require("child_process")
 
@@ -788,10 +789,9 @@ body.ncmMode #ncmWrap { display: flex; }
 .aghead {
   display: flex; align-items: center; gap: 6px; width: 100%;
   background: #22303a; border: 1px solid #2f4f5a; border-radius: 4px;
-  padding: 5px 8px; cursor: pointer; text-align: left;
+  padding: 5px 8px; flex-wrap: wrap; row-gap: 4px;
   color: #8be9c6; font-size: 12px; box-sizing: border-box;
 }
-.aghead:hover { background: #2a3b47; }
 .aghead .agt { flex: 1 1 auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: bold; }
 .aghead .agc { flex: 0 0 auto; font-size: 10px; color: #7fb3a0; white-space: nowrap; }
 .agbtns { flex: 0 0 auto; display: flex; gap: 4px; align-items: center; }
@@ -1542,6 +1542,7 @@ window.addEventListener("message", (ev) => {
     if (btn) btn.disabled = false
     sessFlash(m.ok ? "已在新终端开启新会话" : ("开启新会话失败：" + (m.error || "未知错误")), !m.ok)
   }
+  if (m.type === "sess:msg") sessFlash(m.text || "", !!m.isErr)
   if (m.type === "status") { renderStatus(m.data); syncModelSelection() }
   if (m.type === "model:data") renderModelList(m.list)
   if (m.type === "model:msg") setModelMsg(m.text, m.isErr)
@@ -2381,7 +2382,17 @@ async function setupPanel(p) {
         })
       }
     } else if (msg.type === "resume") {
-      resumeSession(msg.sessionId, msg.directory)
+      try {
+        await resumeSession(msg.sessionId, msg.directory)
+      } catch (e) {
+        if (panel) {
+          panel.webview.postMessage({
+            type: "sess:msg",
+            text: "打开会话失败：" + ((e && e.message) || "未知").split(/\r?\n/)[0],
+            isErr: true
+          })
+        }
+      }
     } else if (msg.type === "sess:new") {
       try {
         await newSession()
@@ -2499,15 +2510,64 @@ function detectShell() {
 
 const shell = detectShell()
 
-function resumeCommand(sessionId, port) {
+function normalizeDir(d) {
+  let v = String(d || "").trim()
+  if (!v) return ""
+  if (isWin) {
+    v = v.replace(/\//g, "\\")
+    if (v.startsWith("\\\\")) v = "\\\\" + v.slice(2).replace(/\\+/g, "\\")
+    else v = v.replace(/\\+/g, "\\")
+    v = v.replace(/\\+$/, "")
+    if (/^[A-Za-z]:$/.test(v)) v += "\\"
+  }
+  return v
+}
+
+function isDir(p) {
+  try { return !!p && fs.statSync(p).isDirectory() } catch { return false }
+}
+
+function pickValidDir(directory) {
+  const want = normalizeDir(directory)
+  if (isDir(want)) return want
+  const ws = vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0]
+  const wsd = ws ? normalizeDir(ws.uri.fsPath) : ""
+  if (isDir(wsd)) return wsd
+  const home = normalizeDir(process.env.USERPROFILE || process.env.HOME || "")
+  if (isDir(home)) return home
+  return want || process.cwd()
+}
+
+function shQuote(s) {
+  s = String(s == null ? "" : s)
+  if (shell === "pwsh") return "'" + s.replace(/'/g, "''") + "'"
+  return '"' + s.replace(/"/g, '""') + '"'
+}
+
+function getFreePort() {
+  return new Promise((resolve) => {
+    const srv = net.createServer()
+    srv.once("error", () => resolve(30000 + Math.floor(Math.random() * 20000)))
+    srv.listen(0, "127.0.0.1", () => {
+      const p = srv.address().port
+      srv.close(() => resolve(p))
+    })
+  })
+}
+
+function resumeCommand(sessionId, port, directory) {
   const exe = '"' + OPENCODE_EXE.replace(/\\/g, "/") + '"'
-  const args = " --session " + sessionId + " --port " + port
+  let args = ""
+  if (directory) args += " " + shQuote(directory)
+  args += " --session " + sessionId + " --port " + port
   return shell === "pwsh" ? "& " + exe + args : exe + args
 }
 
-function newSessionCommand(port) {
+function newSessionCommand(port, directory) {
   const exe = '"' + OPENCODE_EXE.replace(/\\/g, "/") + '"'
-  const args = " --port " + port
+  let args = ""
+  if (directory) args += " " + shQuote(directory)
+  args += " --port " + port
   return shell === "pwsh" ? "& " + exe + args : exe + args
 }
 
@@ -2612,42 +2672,78 @@ async function focusTerminal(term) {
   }
 }
 
-async function resumeSession(sessionId, directory) {
-  const port = 30000 + Math.floor(Math.random() * 20000)
-  if (!panel) openPanel()
-  const cols = vscode.window.tabGroups.all
+async function resolveOpencodeColumn() {
+  const existing = vscode.window.tabGroups.all
     .map((g) => g.viewColumn)
     .filter((c) => c && c > 0)
+    .sort((a, b) => a - b)
   const panelCol = panel && panel.viewColumn ? panel.viewColumn : null
-  const rightMost = cols.length ? Math.max.apply(null, cols) : 1
-  const opencodeCol = panelCol != null && panelCol > 1 ? panelCol - 1 : rightMost + 1
+
+  // 1) 优先用面板左侧已有列（保持“左终端、右插件”的布局）
+  if (panelCol != null && panelCol > 1 && existing.indexOf(panelCol - 1) >= 0) return panelCol - 1
+  // 2) 复用其它已存在的列，避免每次新建空组
+  if (panelCol != null) {
+    const right = existing.find((c) => c > panelCol)
+    if (right != null) return right
+    const left = existing.filter((c) => c < panelCol).pop()
+    if (left != null) return left
+  } else if (existing.length) {
+    return existing[0]
+  }
+  // 3) 只剩面板这一列：新建编辑器组再放终端（等价于手动先点一个空页签）
+  try {
+    await vscode.commands.executeCommand("workbench.action.newGroupRight")
+    const after = vscode.window.tabGroups.all
+      .map((g) => g.viewColumn)
+      .filter((c) => c && c > 0)
+      .sort((a, b) => a - b)
+    const added = after.filter((c) => existing.indexOf(c) < 0)
+    if (added.length) return added[0]
+    const active = vscode.window.tabGroups.activeTabGroup
+    if (active && active.viewColumn) return active.viewColumn
+  } catch {}
+  // 4) 兜底：用面板所在列，保证能打开
+  if (panelCol != null) return panelCol
+  return existing.length ? existing[0] : 1
+}
+
+async function resumeSession(sessionId, directory) {
+  const port = await getFreePort()
+  if (!panel) openPanel()
+  const dir = pickValidDir(directory)
+  if (directory && panel && normalizeDir(directory) !== dir) {
+    try {
+      panel.webview.postMessage({
+        type: "sess:msg",
+        text: "原工作目录不可用，已改用：" + dir,
+        isErr: true
+      })
+    } catch {}
+  }
+  const opencodeCol = await resolveOpencodeColumn()
   const term = vscode.window.createTerminal({
     name: "opencode " + String(sessionId).slice(-6),
-    cwd: directory || (vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0].uri.fsPath),
+    cwd: dir,
     location: { viewColumn: opencodeCol }
   })
-  term.sendText(resumeCommand(sessionId, port))
+  term.sendText(resumeCommand(sessionId, port, dir))
   term.show()
   reconcile()
   return port
 }
 
 async function newSession() {
-  const port = 30000 + Math.floor(Math.random() * 20000)
+  const port = await getFreePort()
   if (!panel) openPanel()
-  const cols = vscode.window.tabGroups.all
-    .map((g) => g.viewColumn)
-    .filter((c) => c && c > 0)
-  const panelCol = panel && panel.viewColumn ? panel.viewColumn : null
-  const rightMost = cols.length ? Math.max.apply(null, cols) : 1
-  const opencodeCol = panelCol != null && panelCol > 1 ? panelCol - 1 : rightMost + 1
+  const opencodeCol = await resolveOpencodeColumn()
   const ws = vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0]
+  const dir = pickValidDir(ws ? ws.uri.fsPath : "")
   const term = vscode.window.createTerminal({
     name: "opencode new",
-    cwd: ws ? ws.uri.fsPath : undefined,
+    cwd: dir,
     location: { viewColumn: opencodeCol }
   })
-  term.sendText(newSessionCommand(port))
+  term.sendText(newSessionCommand(port, dir))
   term.show()
   reconcile()
   return port
