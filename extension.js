@@ -715,7 +715,7 @@ body.ncmMode #ncmWrap { display: flex; }
 .cap.off { background: #2b2b30; color: #5c5c66; }
 .cap.hot { background: #3f4a2d; color: #b6e36a; }
 .model-panel {
-  max-height: 190px; overflow-y: auto; padding: 4px 8px 6px;
+  max-height: none; overflow-y: visible; padding: 4px 8px 6px;
   border-bottom: 1px solid #3c3c3c; background: #1e1e20;
 }
 .model-item {
@@ -930,6 +930,12 @@ body.ncmMode #ncmWrap { display: flex; }
 <div class="ahead" id="statusHead"><span class="atitle">◧ 状态栏</span><span class="achest">▾</span></div>
 <div class="abody" id="statusBody">
 <div id="status">♬ 正在读取状态…</div>
+</div>
+</div>
+<div class="gutter" id="gutterStatus"></div>
+<div id="modelArea" class="area">
+<div class="ahead" id="modelHead"><span class="atitle">◈ 模型功能</span><span class="achest">▾</span></div>
+<div class="abody" id="modelBody">
 <div id="modelRow">
   <span class="lbl">model</span>
   <span id="modelCurrent" class="model-cur">—</span>
@@ -941,7 +947,7 @@ body.ncmMode #ncmWrap { display: flex; }
 <div id="modelPanel" class="model-panel" hidden></div>
 </div>
 </div>
-<div class="gutter" id="gutterStatus"></div>
+<div class="gutter" id="gutterModel"></div>
 <div id="tabArea" class="area">
 <div class="ahead" id="tabHead"><span class="atitle">☰ 功能栏</span><span class="achest">▾</span></div>
 <div class="abody" id="tabBody">
@@ -1606,6 +1612,7 @@ document.getElementById("reload").onclick = () => vscode.postMessage({ type: "re
   const MIN = 40
   const mediaArea = document.getElementById("mediaArea")
   const statusArea = document.getElementById("statusArea")
+  const modelArea = document.getElementById("modelArea")
   const tabArea = document.getElementById("tabArea")
 
   const setH = (el, px) => { el.style.flex = "0 0 " + px + "px"; el.style.height = px + "px" }
@@ -1642,7 +1649,7 @@ document.getElementById("reload").onclick = () => vscode.postMessage({ type: "re
     })
     gutter.addEventListener("pointermove", (e) => {
       if (!dragging) return
-      const others = other.getBoundingClientRect().height
+      const others = [].concat(other).reduce((s, o) => s + (o ? o.getBoundingClientRect().height : 0), 0)
       const max = Math.max(MIN + 10, window.innerHeight - others - 150)
       let h = startH + (e.clientY - startY)
       h = Math.max(MIN, Math.min(max, h))
@@ -1661,9 +1668,11 @@ document.getElementById("reload").onclick = () => vscode.postMessage({ type: "re
 
   setupCollapse(mediaArea, "ocMediaCollapsed")
   setupCollapse(statusArea, "ocStatusCollapsed")
+  setupCollapse(modelArea, "ocModelCollapsed")
   setupCollapse(tabArea, "ocTabCollapsed")
-  setupResize(mediaArea, document.getElementById("gutterMedia"), statusArea)
-  setupResize(statusArea, document.getElementById("gutterStatus"), mediaArea)
+  setupResize(mediaArea, document.getElementById("gutterMedia"), [statusArea, modelArea])
+  setupResize(statusArea, document.getElementById("gutterStatus"), [mediaArea, modelArea])
+  setupResize(modelArea, document.getElementById("gutterModel"), [mediaArea, statusArea])
 
   const head = document.getElementById("head")
   const reloadSpan = document.getElementById("reload").parentElement
