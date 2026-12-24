@@ -1654,13 +1654,24 @@ document.getElementById("reload").onclick = () => vscode.postMessage({ type: "re
     const viewport = document.documentElement.clientHeight || window.innerHeight
     return Math.max(MIN, viewport - others - guttersTotalH() - tabMinH())
   }
+  const naturalHeight = (el) => {
+    const oldFlex = el.style.flex
+    const oldH = el.style.height
+    el.style.flex = "0 0 auto"
+    el.style.height = "auto"
+    const h = el.getBoundingClientRect().height
+    el.style.flex = oldFlex
+    el.style.height = oldH
+    return h
+  }
   const setupResize = (area, gutter, other) => {
-    let startY = 0, startH = 0, dragging = false
+    let startY = 0, startH = 0, dragging = false, contentMax = 0
     gutter.addEventListener("pointerdown", (e) => {
       if (area.classList.contains("collapsed")) return
       dragging = true
       startY = e.clientY
       startH = area.getBoundingClientRect().height
+      contentMax = naturalHeight(area)
       gutter.classList.add("drag")
       area.classList.add("resizing")
       try { gutter.setPointerCapture(e.pointerId) } catch {}
@@ -1668,7 +1679,7 @@ document.getElementById("reload").onclick = () => vscode.postMessage({ type: "re
     })
     gutter.addEventListener("pointermove", (e) => {
       if (!dragging) return
-      const max = maxH(other)
+      const max = Math.max(MIN, Math.min(maxH(other), contentMax))
       let h = startH + (e.clientY - startY)
       h = Math.max(MIN, Math.min(max, h))
       setH(area, Math.round(h))
@@ -1691,6 +1702,17 @@ document.getElementById("reload").onclick = () => vscode.postMessage({ type: "re
   setupResize(mediaArea, document.getElementById("gutterMedia"), [statusArea, modelArea])
   setupResize(statusArea, document.getElementById("gutterStatus"), [mediaArea, modelArea])
   setupResize(modelArea, document.getElementById("gutterModel"), [mediaArea, statusArea])
+  const clampStored = (area, other) => {
+    if (area.classList.contains("collapsed")) return
+    let v = 0
+    try { v = parseInt(localStorage.getItem(area.id + ":h") || "0", 10) } catch {}
+    if (!(v > 0)) return
+    const max = Math.max(MIN, Math.min(maxH(other), naturalHeight(area)))
+    if (v > max) setH(area, Math.round(max))
+  }
+  clampStored(mediaArea, [statusArea, modelArea])
+  clampStored(statusArea, [mediaArea, modelArea])
+  clampStored(modelArea, [mediaArea, statusArea])
 
   const head = document.getElementById("head")
   const reloadSpan = document.getElementById("reload").parentElement
