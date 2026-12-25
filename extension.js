@@ -19,6 +19,8 @@ const execFileSync2 = require("child_process").execFileSync
 const isWin = process.platform === "win32"
 let extContext = null
 let awaitingRestore = false
+let panelReady = false
+let restoreFallbackTimer = null
 
 function deduceCandidates() {
   const list = []
@@ -2341,15 +2343,55 @@ show()
 }
 
 async function finalizeHtml(panel) {
+  if (!panel || !panel.webview) return
+  const timeout = (ms, v) => new Promise((res) => setTimeout(() => res(v), ms))
   const [mediaFiles, sessions, status, audioFiles] = await Promise.all([
-    Promise.resolve(collectMedia()),
-    querySessions(),
-    queryStatus(),
-    Promise.resolve(collectAudio())
+    Promise.resolve().then(() => collectMedia()).catch(() => []),
+    Promise.race([Promise.resolve().then(() => querySessions()).catch(() => []), timeout(8000, [])]),
+    Promise.race([Promise.resolve().then(() => queryStatus()).catch(() => null), timeout(8000, null)]),
+    Promise.resolve().then(() => collectAudio()).catch(() => [])
   ])
   if (panel && panel.webview) {
     panel.webview.html = buildHtml(panel.webview, mediaFiles, sessions, status, audioFiles)
   }
+}
+
+function logPluginError(...args) {
+  try { console.error("[opencode-tool-plugin]", ...args) } catch {}
+}
+
+function hasOurWebviewTab() {
+  try {
+    return vscode.window.tabGroups.all.some((g) =>
+      g.tabs.some((t) => {
+        const vt = t.input && t.input.viewType
+        return typeof vt === "string" && vt.indexOf("miku.sidebar") >= 0
+      })
+    )
+  } catch {
+    return false
+  }
+}
+
+async function closeStalePanelTabs() {
+  try {
+    const stale = []
+    for (const g of vscode.window.tabGroups.all) {
+      for (const t of g.tabs) {
+        const vt = t.input && t.input.viewType
+        if (typeof vt === "string" && vt.indexOf("miku.sidebar") >= 0) stale.push(t)
+      }
+    }
+    if (stale.length) await vscode.window.tabGroups.close(stale)
+  } catch {}
+}
+
+function placeholderHtml() {
+  return '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><style>html,body{margin:0;height:100%;background:#1b1b1f;color:#8b8b93;font-family:"Microsoft YaHei",system-ui,sans-serif;display:flex;align-items:center;justify-content:center;font-size:12px}</style></head><body>OpenCode工具插件 加载中…</body></html>'
+}
+
+function safeOpenPanel() {
+  openPanel().catch((e) => logPluginError("openPanel failed", e))
 }
 
 async function pushStatus() {
@@ -2375,6 +2417,7 @@ async function openPanel() {
     panel.reveal(undefined, true)
     return
   }
+  await closeStalePanelTabs()
   const groups = vscode.window.tabGroups.all
   const cols = groups
     .map((g) => g.viewColumn)
@@ -2393,10 +2436,12 @@ async function openPanel() {
 
 async function setupPanel(p) {
   panel = p
+  panelReady = false
   awaitingRestore = false
+  if (restoreFallbackTimer) { clearTimeout(restoreFallbackTimer); restoreFallbackTimer = null }
   try { panel.webview.options = { enableScripts: true, localResourceRoots: [vscode.Uri.file(MEDIA_DIR)] } } catch {}
-  try { if (extContext) extContext.globalState.update("panelWasOpen", true) } catch {}
   panel.iconPath = vscode.Uri.file(path.join(MEDIA_DIR, "icon.svg"))
+  try { panel.webview.html = placeholderHtml(); panelReady = true } catch {}
   panel.webview.onDidReceiveMessage(async (msg) => {
     if (msg.type === "refresh") {
       await finalizeHtml(panel)
@@ -2542,14 +2587,14 @@ async function setupPanel(p) {
   })
   panel.onDidDispose(() => {
     panel = null
-    try { if (extContext) extContext.globalState.update("panelWasOpen", false) } catch {}
+    panelReady = false
     stopStatusTimer()
     stopQrPoll()
     ncmQrKey = null
   })
-  await finalizeHtml(panel)
+  try { await finalizeHtml(panel) } catch (e) { logPluginError("finalizeHtml failed", e) }
   startStatusTimer()
-  pushStatus()
+  try { await pushStatus() } catch (e) { logPluginError("pushStatus failed", e) }
 }
 
 function detectShell() {
@@ -2825,7 +2870,7 @@ async function isOpencodeTerminal(t, sessionId) {
 async function reconcile() {
   const list = vscode.window.terminals
   const results = await Promise.all(list.map(isOpencodeTerminal))
-  if (results.some(Boolean) && !panel && !awaitingRestore) openPanel()
+  if (results.some(Boolean) && !panel && !awaitingRestore) safeOpenPanel()
 }
 
 function scheduleReconcile() {
@@ -2836,23 +2881,29 @@ function scheduleReconcile() {
 function activate(context) {
   extContext = context
   context.subscriptions.push(
-    vscode.commands.registerCommand("miku.openRight", openPanel),
+    vscode.commands.registerCommand("miku.openRight", () => { safeOpenPanel() }),
     vscode.window.onDidOpenTerminal(scheduleReconcile),
     vscode.window.onDidCloseTerminal(scheduleReconcile),
     vscode.window.registerWebviewPanelSerializer("miku.sidebar", {
       async deserializeWebviewPanel(webviewPanel) {
-        await setupPanel(webviewPanel)
+        awaitingRestore = false
+        try {
+          await setupPanel(webviewPanel)
+        } catch (e) {
+          logPluginError("deserializeWebviewPanel failed", e)
+        }
       }
     })
   )
-  let wasOpen = false
-  try { wasOpen = !!context.globalState.get("panelWasOpen", false) } catch {}
-  awaitingRestore = wasOpen
-  if (wasOpen) {
-    setTimeout(() => { if (!panel) { awaitingRestore = false; openPanel() } }, 2500)
-  } else {
-    openPanel()
-  }
+  // 不依赖跨窗口的 globalState：若当前窗口已有/正在恢复 miku.sidebar 标签就等序列化器，
+  // 否则给 onWebviewPanel 激活留一个很短的窗口后主动打开面板。
+  const pendingRestore = hasOurWebviewTab()
+  awaitingRestore = true
+  restoreFallbackTimer = setTimeout(() => {
+    restoreFallbackTimer = null
+    awaitingRestore = false
+    if (!panel || !panelReady) safeOpenPanel()
+  }, pendingRestore ? 2500 : 400)
   scheduleReconcile()
 }
 
